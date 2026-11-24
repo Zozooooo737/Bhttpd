@@ -12,17 +12,20 @@
 #define DEFAULT_PORT 26130
 #define BUFFER_SIZE  4096
 
-#define REQUEST_REGEX "^(GET|HEAD|POST) (/[^ \r\n]*) HTTP/1\\.[01](\r?\n|$)"
+#define REQUEST_REGEX "^(GET|HEAD|POST) (/[^ \r\n]*) HTTP/1\\.0(\r?\n|$)"
 
 static void usage(FILE *out, const char *prog) {
     fprintf(out,
-        "Usage: %s [-c file] [-d] [-h] [-l file] [-p port] [-s file]\n"
+        "Usage: %s [-c file] [-d] [-h] [-l file] [-p port] [-r dir] [-s file] [-S] [-w mode]\n"
         "  -c <file>  chemin du fichier de configuration\n"
         "  -d         active le mode de debogage\n"
         "  -h         affiche cette aide et quitte\n"
         "  -l <file>  chemin du fichier de logs\n"
         "  -p <port>  port d'ecoute (1-65535)\n"
-        "  -s <file>  chemin du fichier socket\n",
+        "  -r <dir>   repertoire des fichiers a servir\n"
+        "  -s <file>  chemin du fichier socket\n"
+        "  -S         active l'ecoute sur le socket UNIX par defaut\n"
+        "  -w <mode>  mode de concurrence : poll, fork ou thread\n",
         prog);
 }
 
@@ -30,10 +33,12 @@ static void send_response(int fd, const char *status, const char *body, int send
     char date[64];
     time_t now = time(NULL);
     struct tm tm_utc;
-    gmtime_r(&now, &tm_utc);
-    strftime(date, sizeof(date), "%a, %d %b %Y %H:%M:%S GMT", &tm_utc);
+    if (gmtime_r(&now, &tm_utc) == NULL
+        || strftime(date, sizeof(date), "%a, %d %b %Y %H:%M:%S GMT", &tm_utc) == 0) {
+        return;
+    }
 
-    char response[2048];
+    char response[2048]; 
     int len = snprintf(response, sizeof(response),
         "HTTP/1.0 %s\r\n"
         "Date: %s\r\n"
@@ -49,7 +54,7 @@ static void send_response(int fd, const char *status, const char *body, int send
     send(fd, response, (size_t)len, MSG_NOSIGNAL);
 }
 
-static void handle_request(int fd, int debug) {
+static void handle_request(int fd, int debug, const regex_t *re) {
     char buffer[BUFFER_SIZE];
     ssize_t n = recv(fd, buffer, BUFFER_SIZE - 1, 0);
     if (n <= 0) {
@@ -57,19 +62,19 @@ static void handle_request(int fd, int debug) {
     }
     buffer[n] = '\0';
     if (debug) {
-        fprintf(stderr, "[debug] requete recue :\n%s\n", buffer);
+        fprintf(stderr, "[dbg] requete=%.*s\n", (int)strcspn(buffer, "\r\n"), buffer);
     }
 
-    regex_t re;
-    if (regcomp(&re, REQUEST_REGEX, REG_EXTENDED) != 0) {
-        fprintf(stderr, "regcomp failed\n");
-        return; 
-    }
-
+    char path[256] = {0};
     regmatch_t m[3];
-    if (regexec(&re, buffer, 3, m, 0) == REG_NOMATCH) {
+    int rc = regexec(re, buffer, 3, m, 0);
+    if (rc != 0 && rc != REG_NOMATCH) {
+        fprintf(stderr, "regexec failed\n");
+        return;
+    }
+    if (rc == REG_NOMATCH || (size_t)(m[2].rm_eo - m[2].rm_so) >= sizeof(path)) {
         if (debug) {
-            fprintf(stderr, "[debug] requete invalide -> 400\n");
+            fprintf(stderr, "[dbg] requete invalide -> 400\n");
         }
         send_response(fd, "400 Bad Request",
             "<title>400 Bad Request</title>\n"
@@ -79,11 +84,10 @@ static void handle_request(int fd, int debug) {
             "<p>Enzo BOTTURA - BIC 2</p>\n", 1);
     } else {
         char method[8] = {0};
-        char path[256] = {0};
         snprintf(method, sizeof(method), "%.*s" ,(int)(m[1].rm_eo - m[1].rm_so), buffer + m[1].rm_so);
         snprintf(path, sizeof(path), "%.*s", (int)(m[2].rm_eo - m[2].rm_so), buffer + m[2].rm_so);
         if (debug) {
-            fprintf(stderr, "[debug] methode=%s chemin=%s\n", method, path);
+            fprintf(stderr, "[dbg] methode=%s chemin=%s\n", method, path);
         }
         send_response(fd, "200 OK",
             "<title>200 OK</title>\n"
@@ -93,7 +97,6 @@ static void handle_request(int fd, int debug) {
             "<p>Enzo BOTTURA - BIC 2</p>\n",
             strcmp(method, "HEAD") != 0);
     }
-    regfree(&re);
 }
 
 int main(int argc, char *argv[]) {
@@ -102,10 +105,13 @@ int main(int argc, char *argv[]) {
     const char *conffile = NULL;
     const char *logfile = NULL;
     const char *sockfile = NULL;
+    const char *rootdir = NULL;
+    int unixsock_on = 0;
+    const char *wmode = NULL;
     int opt;
 
     opterr = 0;
-    while ((opt = getopt(argc, argv, "c:dhl:p:s:")) != -1) {
+    while ((opt = getopt(argc, argv, ":c:dhl:p:r:s:Sw:")) != -1) {
         switch (opt) {
         case 'c':
             conffile = optarg;
@@ -130,9 +136,26 @@ int main(int argc, char *argv[]) {
             port = (int)v;
             break;
         }
+        case 'r':
+            rootdir = optarg;
+            break;
         case 's':
             sockfile = optarg;
             break;
+        case 'S':
+            unixsock_on = 1;
+            break;
+        case 'w':
+            if (strcmp(optarg, "poll") != 0 && strcmp(optarg, "fork") != 0
+                && strcmp(optarg, "thread") != 0) {
+                fprintf(stderr, "bhttpd: Invalid working mode -- %s\n", optarg);
+                return EXIT_FAILURE;
+            }
+            wmode = optarg;
+            break;
+        case ':':
+            fprintf(stderr, "Invalid argument: option -%c requires an argument\n", optopt);
+            return EXIT_FAILURE;
         default:
             fprintf(stderr, "Invalid option\n");
             usage(stderr, argv[0]);
@@ -141,10 +164,14 @@ int main(int argc, char *argv[]) {
     }
 
     if (debug) {
-        fprintf(stderr, "[debug] port=%d conf=%s log=%s socket=%s\n", port,
+        fprintf(stderr, "[dbg] port=%d cfgfile=%s rootdir=%s logfile=%s unixsock=%s unixsock_on=%d wmode=%s\n",
+                port,
                 conffile ? conffile : "(none)",
+                rootdir ? rootdir : "(none)",
                 logfile ? logfile : "(none)",
-                sockfile ? sockfile : "(none)");
+                sockfile ? sockfile : "(none)",
+                unixsock_on,
+                wmode ? wmode : "(none)");
     }
 
     int server_fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -177,18 +204,26 @@ int main(int argc, char *argv[]) {
         return EXIT_FAILURE;
     }
 
+    regex_t re;
+    if (regcomp(&re, REQUEST_REGEX, REG_EXTENDED) != 0) {
+        fprintf(stderr, "regcomp failed\n");
+        close(server_fd);
+        return EXIT_FAILURE;
+    }
+
     printf("Serveur demarre sur le port %d\n", port);
     fflush(stdout);
-
+    
     while (1) {
         int client_fd = accept(server_fd, NULL, NULL);
         if (client_fd == -1) {
             perror("accept");
             continue;
         }
-        handle_request(client_fd, debug);
+        handle_request(client_fd, debug, &re);
         close(client_fd);
     }
 
+    regfree(&re);
     return EXIT_SUCCESS;
 }
