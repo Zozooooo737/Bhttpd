@@ -1,0 +1,8 @@
+password
+*.key
+*.log
+*.o
+docs
+etude/
+bhttpd
+CLAUDE.md
