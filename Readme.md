@@ -28,23 +28,29 @@ Modifier `src/bhttpd.c`, puis `Ctrl+S`. Terminal integre de VS Code : `Ctrl+`` (
 
 Dans un 2e terminal (bouton + du terminal VS Code) :
 
-    echo "GET /index.html HTTP/1.0" | nc localhost 9000      # attendu : 200
-    echo "FOO /index.html HTTP/1.0" | nc localhost 9000      # attendu : 400
-    echo "BLABLA" | nc localhost 9000                        # attendu : 400
-    curl --http1.0 -i http://localhost:9000/                 # attendu : 200
+    printf 'GET /index.html HTTP/1.0\r\n\r\n' | nc -q1 localhost 9000   # 200
+    printf 'HEAD / HTTP/1.0\r\n\r\n' | nc -q1 localhost 9000            # 200, sans corps
+    printf 'FOO /index.html HTTP/1.0\r\n\r\n' | nc -q1 localhost 9000   # 400
+    printf 'GET / HTTP/1.1\r\n\r\n' | nc -q1 localhost 9000             # 400
+    echo "BLABLA" | nc localhost 9000                                   # 400
+    curl --http1.0 -i http://localhost:9000/                            # 200
 
-Attention : `curl` sans `--http1.0` envoie `HTTP/1.1`, donc recoit un 400 (le serveur n'accepte que HTTP/1.0).
-
-Navigateur Windows : http://localhost:9000/ (un navigateur parle en HTTP/1.1 : il recevra un 400, c'est normal pour l'instant).
+Le serveur n'accepte que HTTP/1.0 (regex inspiree du §4.2 du sujet, plus stricte) : `curl` sans `--http1.0` et les navigateurs envoient HTTP/1.1 et recoivent un 400.
+Un chemin de plus de 255 caracteres recoit aussi un 400.
 
 Tester les options :
 
     ./bhttpd -h ; echo $?             # aide, 0
     ./bhttpd -x ; echo $?             # "Invalid option" + aide, != 0
     ./bhttpd -p abc ; echo $?         # "Invalid argument", != 0
+    ./bhttpd -p ; echo $?             # "Invalid argument: option -p requires an argument", != 0
+    ./bhttpd -w xyz ; echo $?         # "bhttpd: Invalid working mode -- xyz", != 0
+    ./bhttpd -d -p 9000 -r /tmp -S -w fork   # accepte : la ligne [dbg] du demarrage affiche les valeurs
 
-Options : `-c` fichier de config, `-d` debug (affiche les requetes), `-h` aide, `-l` fichier de logs,
-`-p` port, `-s` fichier socket UNIX. (`-c`, `-l`, `-s` sont lues mais pas encore utilisees.)
+Options : `-c` fichier de config, `-d` debug (messages prefixes `[dbg]` sur stderr), `-h` aide, `-l` fichier de logs,
+`-p` port, `-r` repertoire des fichiers servis, `-s` fichier socket UNIX, `-S` socket UNIX par defaut,
+`-w` mode de concurrence (`poll`, `fork` ou `thread`).
+`-c`, `-l`, `-r`, `-s`, `-S` et `-w` sont lues et stockees, mais pas encore utilisees.
 Sans `-p`, le port par defaut est 26130.
 
 ## 3. Envoyer et deployer sur iot (depuis WSL)
@@ -52,15 +58,16 @@ Sans `-p`, le port par defaut est 26130.
     scp ~/bhttpd/src/bhttpd.c iot:bhttpd/src/
     scp ~/bhttpd/Makefile iot:bhttpd/
     ssh iot 'cd bhttpd && make && make install'
+    ssh iot 'pkill -u $USER bhttpd'
 
 `scp` copie, `make` compile sur iot (obligatoire), `make install` copie le binaire dans `~/opt/bhttpd/sbin/`.
+`pkill` est obligatoire : sinon l'ancien binaire continue de tourner et les tests portent sur l'ancien code.
+Ensuite, relancer le serveur dans tmux (section 4).
 
 ## 4. Lancer et tester sur iot
 
-Si un ancien serveur tourne (ancien binaire), l'arreter avant : `pkill -u $USER bhttpd`.
-
     ssh iot
-    tmux new -s bhttpd                          # session qui survit a la deconnexion
+    tmux new -s bhttpd                          # ou : tmux attach -t bhttpd si la session existe
     ~/opt/bhttpd/sbin/bhttpd -p 26130 -d        # lance le serveur
     # Ctrl+B puis D : detacher (le serveur continue)
     # tmux attach -t bhttpd : revenir ; Ctrl+C dedans : arreter
@@ -70,6 +77,10 @@ Tester depuis iot (le port n'est pas joignable depuis l'exterieur) :
     echo "GET /index.html HTTP/1.0" | nc localhost 26130
     echo "FOO /index.html HTTP/1.0" | nc localhost 26130
     curl --http1.0 -i http://localhost:26130/
+
+Voir les requetes envoyees par le testeur (mode `-d`, version HTTP comprise) :
+
+    tmux capture-pane -p -t bhttpd -S -2000 | grep -a '^\[dbg\] requete=' | sort | uniq -c
 
 Voir la page dans le navigateur Windows (tunnel SSH, a lancer depuis WSL et laisser ouvert) :
 
@@ -85,7 +96,7 @@ Verifier / arreter :
 ## 5. Tests automatiques (page web)
 
 Page de mes resultats : http://iot.devinci.fr/psr/eb222724
-Identifiant : `eb222724`, mot de passe : C5WQ2t5v
+Identifiant : `eb222724`, mot de passe dans le fichier local `password`
 Archives des anciens tests : https://iot.devinci.fr/pub/psr/archives/
 
 Les tests sont lances periodiquement : apres un deploiement, **le serveur doit tourner dans tmux sur iot**, puis recharger la page plus tard.
@@ -99,9 +110,10 @@ Une case a `1` = test reussi, `0` = echec.
 | T04 | binaire au format ELF 64-bit LSB pie executable | ok |
 | T05 | un programme ecoute sur mon port | ok |
 | T06 | 200 sur une requete valide | ok |
-| T07 | 400 sur une requete invalide | v4 (regex) |
+| T07 | 400 sur une requete invalide | ok |
 | T08 | 403 sur un fichier existant non lisible | a faire |
 | T09 | 404 sur un fichier inexistant | a faire |
+| T10 | requete traitee pendant qu'une autre connexion est bloquee | a faire |
 
 Si un test passe a `0` : le reproduire a la main avec les commandes de la section 4 (le plus souvent, le serveur n'est plus lance ou l'ancien binaire tourne encore).
 
@@ -121,6 +133,6 @@ Pistes à explorer une fois les tests principaux validés :
 
 - Timeout client : mettre en place un délai maximal d'attente pour déconnecter les clients qui restent bloqués sans envoyer de requête.
 
-- Sockets UNIX : implémenter l'option -s pour permettre au serveur d'utiliser un socket UNIX au lieu d'un socket TCP.
+- Sockets UNIX : implémenter les options -s et -S pour que le serveur écoute sur un socket UNIX en plus du socket TCP (spec §4.3).
 
 - Gestion de plusieurs connexions avec poll() : faire évoluer le serveur pour qu'il puisse surveiller plusieurs sockets et traiter plusieurs clients sans rester bloqué sur un seul.
