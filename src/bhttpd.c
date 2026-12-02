@@ -4,6 +4,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <regex.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -54,7 +55,7 @@ static void send_response(int fd, const char *status, const char *body, int send
     send(fd, response, (size_t)len, MSG_NOSIGNAL);
 }
 
-static void handle_request(int fd, int debug, const regex_t *re) {
+static void handle_request(int fd, int debug, const regex_t *re, const char *rootdir) {
     char buffer[BUFFER_SIZE];
     ssize_t n = recv(fd, buffer, BUFFER_SIZE - 1, 0);
     if (n <= 0) {
@@ -88,6 +89,25 @@ static void handle_request(int fd, int debug, const regex_t *re) {
         snprintf(path, sizeof(path), "%.*s", (int)(m[2].rm_eo - m[2].rm_so), buffer + m[2].rm_so);
         if (debug) {
             fprintf(stderr, "[dbg] methode=%s chemin=%s\n", method, path);
+        }
+        char fullpath[1024];
+        snprintf(fullpath, sizeof(fullpath), "%s%s", rootdir, path);
+        int file_fd = open(fullpath, O_RDONLY);
+        if (file_fd == -1 && errno == EACCES) {
+            if (debug) {
+                fprintf(stderr, "[dbg] fichier=%s non lisible -> 403\n", fullpath);
+            }
+            send_response(fd, "403 Forbidden",
+                "<title>403 Forbidden</title>\n"
+                "<h1>403 Forbidden</h1>\n"
+                "<p>Acces refuse.</p>\n"
+                "<hr>\n"
+                "<p>Enzo BOTTURA - BIC 2</p>\n",
+                strcmp(method, "HEAD") != 0);
+            return;
+        }
+        if (file_fd != -1) {
+            close(file_fd);
         }
         send_response(fd, "200 OK",
             "<title>200 OK</title>\n"
@@ -163,6 +183,17 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    char default_root[512];
+    if (rootdir == NULL) {
+        const char *home = getenv("HOME");
+        if (home == NULL) {
+            fprintf(stderr, "HOME not set\n");
+            return EXIT_FAILURE;
+        }
+        snprintf(default_root, sizeof(default_root), "%s/opt/bhttpd/srv", home);
+        rootdir = default_root;
+    }
+
     if (debug) {
         fprintf(stderr, "[dbg] port=%d cfgfile=%s rootdir=%s logfile=%s unixsock=%s unixsock_on=%d wmode=%s\n",
                 port,
@@ -220,7 +251,7 @@ int main(int argc, char *argv[]) {
             perror("accept");
             continue;
         }
-        handle_request(client_fd, debug, &re);
+        handle_request(client_fd, debug, &re, rootdir);
         close(client_fd);
     }
 
