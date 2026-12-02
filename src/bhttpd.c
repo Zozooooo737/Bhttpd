@@ -31,13 +31,13 @@ static void usage(FILE *out, const char *prog) {
         prog);
 }
 
-static void send_response(int fd, const char *status, const char *body, int send_body) {
+static ssize_t send_response(int fd, const char *status, const char *body, int send_body) {
     char date[64];
     time_t now = time(NULL);
     struct tm tm_utc;
     if (gmtime_r(&now, &tm_utc) == NULL
         || strftime(date, sizeof(date), "%a, %d %b %Y %H:%M:%S GMT", &tm_utc) == 0) {
-        return;
+        return -1;
     }
 
     char response[2048]; 
@@ -51,12 +51,40 @@ static void send_response(int fd, const char *status, const char *body, int send
         "%s",
         status, date, strlen(body), send_body ? body : "");
     if (len < 0 || (size_t)len >= sizeof(response)) {
-        return;
+        return -1;
     }
-    send(fd, response, (size_t)len, MSG_NOSIGNAL);
+    return send(fd, response, (size_t)len, MSG_NOSIGNAL);
 }
 
-static void handle_request(int fd, int debug, const regex_t *re, const char *rootdir) {
+static void write_log(const char *logfile, const char *request, int code, ssize_t size) {
+    if (logfile == NULL) {
+        return;
+    }
+    char date[32];
+    time_t now = time(NULL);
+    struct tm tm_local;
+    if (localtime_r(&now, &tm_local) == NULL
+        || strftime(date, sizeof(date), "%Y-%m-%d %H:%M:%S", &tm_local) == 0) {
+        return;
+    }
+    char line[BUFFER_SIZE + 64];
+    int len = snprintf(line, sizeof(line), "%s \"%.*s\" %d %zd\n",
+        date, (int)strcspn(request, "\r\n"), request, code, size < 0 ? 0 : size);
+    if (len < 0 || (size_t)len >= sizeof(line)) {
+        return;
+    }
+    int log_fd = open(logfile, O_WRONLY | O_CREAT | O_APPEND, S_IRUSR | S_IWUSR | S_IRGRP);
+    if (log_fd == -1) {
+        perror("open log");
+        return;
+    }
+    if (write(log_fd, line, (size_t)len) == -1) {
+        perror("write log");
+    }
+    close(log_fd);
+}
+
+static void handle_request(int fd, int debug, const regex_t *re, const char *rootdir, const char *logfile) {
     char buffer[BUFFER_SIZE];
     ssize_t n = recv(fd, buffer, BUFFER_SIZE - 1, 0);
     if (n <= 0) {
@@ -78,12 +106,13 @@ static void handle_request(int fd, int debug, const regex_t *re, const char *roo
         if (debug) {
             fprintf(stderr, "[dbg] requete invalide -> 400\n");
         }
-        send_response(fd, "400 Bad Request",
+        ssize_t sent = send_response(fd, "400 Bad Request",
             "<title>400 Bad Request</title>\n"
             "<h1>400 Bad Request</h1>\n"
             "<p>Requete invalide.</p>\n"
             "<hr>\n"
             "<p>Enzo BOTTURA - BIC 2</p>\n", 1);
+        write_log(logfile, buffer, 400, sent);
     } else {
         char method[8] = {0};
         snprintf(method, sizeof(method), "%.*s" ,(int)(m[1].rm_eo - m[1].rm_so), buffer + m[1].rm_so);
@@ -98,38 +127,41 @@ static void handle_request(int fd, int debug, const regex_t *re, const char *roo
             if (debug) {
                 fprintf(stderr, "[dbg] fichier=%s non lisible -> 403\n", fullpath);
             }
-            send_response(fd, "403 Forbidden",
+            ssize_t sent = send_response(fd, "403 Forbidden",
                 "<title>403 Forbidden</title>\n"
                 "<h1>403 Forbidden</h1>\n"
                 "<p>Acces refuse.</p>\n"
                 "<hr>\n"
                 "<p>Enzo BOTTURA - BIC 2</p>\n",
                 strcmp(method, "HEAD") != 0);
+            write_log(logfile, buffer, 403, sent);
             return;
         }
         if (file_fd == -1 && errno == ENOENT) {
             if (debug) {
                 fprintf(stderr, "[dbg] fichier=%s inexistant -> 404\n", fullpath);
             }
-            send_response(fd, "404 Not Found",
+            ssize_t sent = send_response(fd, "404 Not Found",
                 "<title>404 Not Found</title>\n"
                 "<h1>404 Not Found</h1>\n"
                 "<p>Fichier introuvable.</p>\n"
                 "<hr>\n"
                 "<p>Enzo BOTTURA - BIC 2</p>\n",
                 strcmp(method, "HEAD") != 0);
+            write_log(logfile, buffer, 404, sent);
             return;
         }
         if (file_fd != -1) {
             close(file_fd);
         }
-        send_response(fd, "200 OK",
+        ssize_t sent = send_response(fd, "200 OK",
             "<title>200 OK</title>\n"
             "<h1>200 OK</h1>\n"
             "<hr>\n"
             "<p>Hello World!</p>\n"
             "<p>Enzo BOTTURA - BIC 2</p>\n",
             strcmp(method, "HEAD") != 0);
+        write_log(logfile, buffer, 200, sent);
     }
 }
 
@@ -309,7 +341,7 @@ int main(int argc, char *argv[]) {
             break;
         case 0:
             close(server_fd);
-            handle_request(client_fd, debug, &re, rootdir);
+            handle_request(client_fd, debug, &re, rootdir, logfile);
             close(client_fd);
             regfree(&re);
             _exit(EXIT_SUCCESS);
