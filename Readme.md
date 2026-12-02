@@ -58,19 +58,33 @@ Sans `-p`, le port par defaut est 26130.
     scp ~/bhttpd/src/bhttpd.c iot:bhttpd/src/
     scp ~/bhttpd/Makefile iot:bhttpd/
     ssh iot 'cd bhttpd && make && make install'
-    ssh iot 'pkill -u $USER bhttpd'
+    ssh iot 'systemctl --user restart bhttpd'
 
 `scp` copie, `make` compile sur iot (obligatoire), `make install` copie le binaire dans `~/opt/bhttpd/sbin/`.
-`pkill` est obligatoire : sinon l'ancien binaire continue de tourner et les tests portent sur l'ancien code.
-Ensuite, relancer le serveur dans tmux (section 4).
+`restart` est obligatoire : sinon l'ancien binaire continue de tourner et les tests portent sur l'ancien code.
+Si `make install` repond "Text file busy" : `systemctl --user stop bhttpd`, refaire `make install`, puis `restart`.
+
+## Service systemd (serveur permanent)
+
+systemd relance le serveur au demarrage de iot, sans terminal ni tmux : les tests automatiques le trouvent toujours en ecoute (T05).
+Fichier `~/.config/systemd/user/bhttpd.service` sur iot (hors depot), sans option : port par defaut 26130.
+
+    systemctl --user daemon-reload                 # apres modification du fichier .service
+    systemctl --user enable --now bhttpd           # activer et demarrer
+    systemctl --user --no-pager status bhttpd      # etat
+    systemctl --user restart bhttpd                # APRES chaque deploiement (make install)
+    systemctl --user stop bhttpd                   # arreter (necessaire si make install repond "Text file busy")
+    systemctl --user disable --now bhttpd          # desactiver
+    journalctl --user -u bhttpd --no-pager -n 20   # derniers messages du serveur
+
+- Pas de lancement manuel sur 26130 tant que le service tourne : "Address already in use".
+- Pas de `Restart=` : pas de relance apres un crash. Pour l'ajouter : `systemctl --user edit bhttpd`, puis `[Service]` et `Restart=on-failure` (tester avec `kill -9`).
+- Changer les options (`-d`, `-l`...) : les ajouter a `ExecStart` via `systemctl --user edit bhttpd`.
 
 ## 4. Lancer et tester sur iot
 
-    ssh iot
-    tmux new -s bhttpd                          # ou : tmux attach -t bhttpd si la session existe
-    ~/opt/bhttpd/sbin/bhttpd -p 26130 -d        # lance le serveur
-    # Ctrl+B puis D : detacher (le serveur continue)
-    # tmux attach -t bhttpd : revenir ; Ctrl+C dedans : arreter
+Le serveur tourne en service (section precedente) : `systemctl --user --no-pager status bhttpd`.
+Secours sans service (apres `systemctl --user stop bhttpd`) : `tmux new -s bhttpd` puis `~/opt/bhttpd/sbin/bhttpd -p 26130 -d`.
 
 Tester depuis iot (le port n'est pas joignable depuis l'exterieur) :
 
@@ -95,11 +109,12 @@ Verifier / arreter :
 
 ## 5. Tests automatiques (page web)
 
+Page de reference (tableau de tous les tests T01 a T10 et leurs resultats) : https://iot.devinci.fr/pub/psr/
 Page de mes resultats : http://iot.devinci.fr/psr/eb222724
 Identifiant : `eb222724`, mot de passe dans le fichier local `password`
-Archives des anciens tests : https://iot.devinci.fr/pub/psr/archives/
+Archives des tests precedents : https://iot.devinci.fr/pub/psr/archives/
 
-Les tests sont lances periodiquement : apres un deploiement, **le serveur doit tourner dans tmux sur iot**, puis recharger la page plus tard.
+Les tests sont lances periodiquement : apres un deploiement, **le service doit etre actif sur iot** (T05 en depend), puis recharger la page plus tard.
 Une case a `1` = test reussi, `0` = echec.
 
 | Test | Verifie | Etat |
@@ -111,9 +126,9 @@ Une case a `1` = test reussi, `0` = echec.
 | T05 | un programme ecoute sur mon port | ok |
 | T06 | 200 sur une requete valide | ok |
 | T07 | 400 sur une requete invalide | ok |
-| T08 | 403 sur un fichier existant non lisible | a faire |
-| T09 | 404 sur un fichier inexistant | a faire |
-| T10 | requete traitee pendant qu'une autre connexion est bloquee | a faire |
+| T08 | 403 sur un fichier existant non lisible | ok |
+| T09 | 404 sur un fichier inexistant | ok |
+| T10 | requete traitee pendant qu'une autre connexion est bloquee | ok |
 
 Si un test passe a `0` : le reproduire a la main avec les commandes de la section 4 (le plus souvent, le serveur n'est plus lance ou l'ancien binaire tourne encore).
 
