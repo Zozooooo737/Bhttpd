@@ -106,6 +106,19 @@ static void handle_request(int fd, int debug, const regex_t *re, const char *roo
                 strcmp(method, "HEAD") != 0);
             return;
         }
+        if (file_fd == -1 && errno == ENOENT) {
+            if (debug) {
+                fprintf(stderr, "[dbg] fichier=%s inexistant -> 404\n", fullpath);
+            }
+            send_response(fd, "404 Not Found",
+                "<title>404 Not Found</title>\n"
+                "<h1>404 Not Found</h1>\n"
+                "<p>Fichier introuvable.</p>\n"
+                "<hr>\n"
+                "<p>Enzo BOTTURA - BIC 2</p>\n",
+                strcmp(method, "HEAD") != 0);
+            return;
+        }
         if (file_fd != -1) {
             close(file_fd);
         }
