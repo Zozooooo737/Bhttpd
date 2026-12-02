@@ -109,7 +109,7 @@ Verifier / arreter :
 
 ## 5. Tests automatiques (page web)
 
-Page de reference (tableau de tous les tests T01 a T10 et leurs resultats) : https://iot.devinci.fr/pub/psr/
+Page de reference (tableau de tous les tests T01 a T12 et leurs resultats) : https://iot.devinci.fr/pub/psr/
 Page de mes resultats : http://iot.devinci.fr/psr/eb222724
 Identifiant : `eb222724`, mot de passe dans le fichier local `password`
 Archives des tests precedents : https://iot.devinci.fr/pub/psr/archives/
@@ -129,6 +129,8 @@ Une case a `1` = test reussi, `0` = echec.
 | T08 | 403 sur un fichier existant non lisible | ok |
 | T09 | 404 sur un fichier inexistant | ok |
 | T10 | requete traitee pendant qu'une autre connexion est bloquee | ok |
+| T11 | demarrage sur le port lu dans le fichier de config passe par `-c` | ok |
+| T12 | une ligne de log par requete dans le fichier passe par `-l` | ok |
 
 Si un test passe a `0` : le reproduire a la main avec les commandes de la section 4 (le plus souvent, le serveur n'est plus lance ou l'ancien binaire tourne encore).
 
