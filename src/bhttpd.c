@@ -135,6 +135,7 @@ static void handle_request(int fd, int debug, const regex_t *re, const char *roo
 
 int main(int argc, char *argv[]) {
     int port = DEFAULT_PORT;
+    int port_set = 0;
     int debug = 0;
     const char *conffile = NULL;
     const char *logfile = NULL;
@@ -168,6 +169,7 @@ int main(int argc, char *argv[]) {
                 return EXIT_FAILURE;
             }
             port = (int)v;
+            port_set = 1;
             break;
         }
         case 'r':
@@ -195,6 +197,34 @@ int main(int argc, char *argv[]) {
             usage(stderr, argv[0]);
             return EXIT_FAILURE;
         }
+    }
+
+    if (conffile != NULL) {
+        FILE *conf = fopen(conffile, "r");
+        if (conf == NULL) {
+            fprintf(stderr, "bhttpd: %s: %s\n", conffile, strerror(errno));
+            return EXIT_FAILURE;
+        }
+        char line[512];
+        char key[64];
+        char value[256];
+        while (fgets(line, sizeof(line), conf) != NULL) {
+            if (sscanf(line, " %63[^= \t\r\n] = %255s", key, value) != 2) {
+                continue;
+            }
+            if (strcmp(key, "port") == 0 && !port_set) {
+                char *end;
+                errno = 0;
+                long v = strtol(value, &end, 10);
+                if (errno != 0 || end == value || *end != '\0' || v < 1 || v > 65535) {
+                    fprintf(stderr, "Invalid argument: %s\n", value);
+                    fclose(conf);
+                    return EXIT_FAILURE;
+                }
+                port = (int)v;
+            }
+        }
+        fclose(conf);
     }
 
     char default_root[512];
