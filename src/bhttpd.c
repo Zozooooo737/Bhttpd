@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <signal.h>
 
 #define DEFAULT_PORT 26130
 #define BUFFER_SIZE  4096
@@ -258,13 +259,33 @@ int main(int argc, char *argv[]) {
     printf("Serveur demarre sur le port %d\n", port);
     fflush(stdout);
     
+    if (signal(SIGCHLD, SIG_IGN) == SIG_ERR) {
+        perror("signal");
+        regfree(&re);
+        close(server_fd);
+        return EXIT_FAILURE;
+    }
+
     while (1) {
         int client_fd = accept(server_fd, NULL, NULL);
         if (client_fd == -1) {
             perror("accept");
             continue;
         }
-        handle_request(client_fd, debug, &re, rootdir);
+        pid_t pid = fork();
+        switch (pid) {
+        case -1:
+            perror("fork");
+            break;
+        case 0:
+            close(server_fd);
+            handle_request(client_fd, debug, &re, rootdir);
+            close(client_fd);
+            regfree(&re);
+            _exit(EXIT_SUCCESS);
+        default:
+            break;
+        }
         close(client_fd);
     }
 
